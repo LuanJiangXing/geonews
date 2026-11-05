@@ -16,6 +16,13 @@
 # 片尾渲染出的中间帧序列（可由 build.py 重跑）
 outro/_frames/
 
+# 转场生成器的中间帧与演示产物（跑 transition/*/build.py 就会重新生成）
+transition/*/frames/
+transition/*/_a/
+transition/*/news_a.png
+transition/*/news_b.png
+transition/*/转场叠加_预览.png
+
 # 投递区：用户临时丢文件的地方
 */投递区/
 

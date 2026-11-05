@@ -38,3 +38,8 @@ python3 build.py --full --only pass2   # 叠底栏/水印 → 各交界插转场
 | 渲染前不清帧目录 | 残留旧帧会被 ffmpeg 一起读进去，成片时长和内容都会错 |
 | 改一段就想全重渲 | 改一段只重渲一段，pass1 有缓存会跳过未变段 |
 | `--draft --full` 出的是 1080p，不是 720p | pass1 先接 1080p 的片头，`base` 被标成 1920×1080；转场序列是 1080p 的 PNG，叠到 720p 正片段上只取左上角一块，**词标跑到偏下**。已修：draft 时片头片尾与转场序列都缩到同尺寸。**验转场就看「词标 y 中位 ≈ 画面中心」** |
+| 长片（正片 >5 分钟或 20 段以上）pass1 跑不完 | 单次调用 177s 上限，21 段 + concat 一次做不完，`base` 会缺 moov。**build.py 已有 seg 缓存**（时长吻合就跳过），超时后重跑同一条命令即可续上；若 seg 全齐只差 concat，手动 `ffmpeg -f concat -safe 0 -i _build/concat.txt -c copy -movflags +faststart _build/base_final.mp4` |
+| **缓存只比时长** | 改了音频链 / 换了分辨率，段落时长不变，缓存会误命中旧片。**改这两样之前必须 `rm -rf _build/seg`** |
+| 大文件写挂载盘太慢 | FUSE 写入约 2–4MB/s，>300MB 的 concat 或拷贝会被 177s 掐断、留下半截文件。**先输出到 `/tmp`，再用 `dd bs=1M skip=N count=M oflag=append conv=notrunc` 分段拷回**，最后 `cmp` 校验字节一致 |
+| `loudnorm` 把采样率顶到 192kHz | 文件会大 4 倍、也可能让剪映认不出。**音频链末尾必须 `aformat=sample_rates=48000`** |
+| 底栏 qtrle 长片编不完 | 334s 的 1920×84 一次编约 340s。**拆成 3 段各 ~120s 编码再 concat**（qtrle + `-c copy` 可无损拼） |

@@ -45,21 +45,43 @@ CARDS = os.path.join(HERE, "_build", "cards")
 WATERMARK = os.path.join(ROOT, "logo", "视频水印", "GEONEWS-水印-B版-200px.png")
 DARK_SEQ = os.path.join(ROOT, "transition", "v3", "叠加序列", "转场_%04d.png")
 LIGHT_SEQ = os.path.join(ROOT, "transition", "v5-暖米", "叠加序列", "转场_%04d.png")
+IMAGES = os.path.join(HERE, "assets", "image")
+
+# 图片段：剪辑表里给一张图（.png/.jpg…）就是「图片段」——整张图按比例缩放居中，
+# 不裁不拉伸，底色用 IMG_BG（= 片头片尾那套配色的深色底）。停留 IMG_HOLD 秒。
+# 音轨补等长静音（用户口播自己剪，脚本只管拼接对齐）。
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+IMG_BG = 0x0E0E11       # 图片段底色＝palette DARK 的底色，**换配色后要跟着改**
+IMG_HOLD = 11.0         # 图片停留秒数（用户定 10–12s）
 
 # (文件, 缓冲入, 缓冲出, 插图时间(原片秒)|None, 卡片名|None)
 #   缓冲入/出 = 按语音起止裁剪时前后各留多少秒（0.5 常规，转场处 1.0）
 #   插图时间   = 在这一段第几秒切成图片卡（原片时间轴，脚本自动换算到裁剪后）
 #   卡片名     = _build/cards/<卡片名>.png，需外部先生成
+#   图片文件   = 整条当静帧；第 6 个元素 = 停留秒数（不填用 IMG_HOLD 默认 11）
 #   段末字段   = 该段结束后用哪种转场色板："dark" / "light" / None(不转)
 #                规则：交界两侧有一侧偏深就用 dark；两侧都浅才用 light
-SEGMENTS = [
-    ("段1 开场", [
-        ("素材A.mp4", 0.5, 0.5, None, None)], None),
-    ("段2 正文", [
-        ("素材B.mp4", 0.5, 1.0, None, None)], "dark"),
-]
+# 叙事顺序（用户 2026-11-04 定，6 段草案）：
+#   乌拉圭新四代 → trekker 多地 → 社区/工具 → 亚洲 → 南半球 → 北美压轴
+# 素材 2026-11-04 版，21 条视频全到；用户已确认「素材全部到位」。
+# 叙事顺序与素材版号：等 00-素材.md 定稿后再填。
+SEGMENTS = []
+# 示例：
+# SEGMENTS = [
+#     ("段1 …", [
+#         ("xxx.mp4", 0.5, 0.5, None, None)], "dark"),
+# ]
 
-EPISODE = "XXXX"        # 期号，用于输出文件名
+EPISODE = "____"        # 期号，用于输出文件名
+
+# 手动尾部裁剪（原片时间轴，秒）：口播覆盖率不够、脚本按规则不裁的片段，
+# 在这里显式给一个结束点（silencedetect(-35dB/0.5s) 的末段静音起点，即最后有声处）。
+TAIL_TRIM = {}
+
+
+def clip_path(f):
+    """视频在 assets/video/，图片在 assets/image/。"""
+    return os.path.join(IMAGES if f.lower().endswith(IMG_EXT) else ASSETS, f)
 
 TR_HIT = 32
 FPS = 30
@@ -153,27 +175,35 @@ def has_audio(path):
     return bool(o)
 
 
-def ensure_audio(src, dst):
+def ensure_audio(src, dst, size=None):
     """
     片头/片尾是无声的。直接与有声的正片 concat 会让音频整体错位
     （视频多了 7s+9s，音频没有对应段），所以补一条等长静音轨。
+
+    size=(W,H) 时顺便把画面缩到该尺寸（draft 用）——**不然 720p 的 draft 里接的
+    是 1080p 的片头片尾，拼出来的 base 会被标成 1080p、正片段却还是 720p**
+    （2026-10-11 踩过，见 geonews-project 长期坑 ⑦）。
     """
-    if has_audio(src):
+    if has_audio(src) and not size:
         return src
+    vf = (["-vf", f"scale={size[0]}:{size[1]},setsar=1"] if size else [])
+    vc = (["-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-pix_fmt", "yuv420p"] if size else ["-c:v", "copy"])
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-i", src, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-         "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+         "-map", "0:v", "-map", "1:a"] + vf + vc + [
          "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
          "-shortest", "-movflags", "+faststart", dst])
     return dst
 
 
-def ticker_layers(duration=None):
+def ticker_layers(duration=None, speed=None):
     """
     生成底栏三层（底栏底 / 滚动文字 / 词标块），返回图片路径 + 几何参数。
 
     几何参数从 tools/ticker.py 写的 meta.json 读回来，这边不另抄一份常量，
-    改底栏参数只需改 ticker.py。duration 传正片时长，用于定滚动速度（见 fit_speed）。
+    改底栏参数只需改 ticker.py。duration 传正片时长，用于定滚动速度（见 fit_speed）；
+    speed 显式给定时直接用它，不走 fit_speed。
     """
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import ticker                                        # noqa: E402
@@ -181,7 +211,7 @@ def ticker_layers(duration=None):
     if not items:
         raise RuntimeError(f"底栏没有条目：{TICKER_SRC}")
     d = os.path.join(HERE, "_build", "ticker")
-    meta = ticker.build(items, d, font="pixel", duration=duration)
+    meta = ticker.build(items, d, font="pixel", duration=duration, speed=speed)
     return (os.path.join(d, "bar.png"), os.path.join(d, "strip.png"),
             os.path.join(d, "chip.png"), meta)
 
@@ -205,8 +235,19 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
     print(f"{'片段':<22}{'原长':>7}{'裁入':>7}{'裁后':>7}  插图", flush=True)
     print("-" * 62, flush=True)
     for sname, clips, _kind in SEGMENTS:
-        for f, bin_, bout, ins, card in clips:
-            p = os.path.join(ASSETS, f)
+        for clip in clips:
+            f, bin_, bout, ins, card = clip[:5]
+            hold = clip[5] if len(clip) > 5 else IMG_HOLD
+            p = clip_path(f)
+            if f.lower().endswith(IMG_EXT):
+                # 图片：整条当一段静帧，停留 hold 秒，不裁、不查语音
+                keep = hold
+                plan.append(dict(file=p, name=os.path.splitext(f)[0], s=0.0, e=keep,
+                                 keep=keep, ins=None, card=None, D=keep, image=True))
+                print(f"{os.path.splitext(f)[0]:<22}{'--':>7}{'--':>7}{keep:>6.2f}s"
+                      f"  图片（净黑底·居中·不裁）", flush=True)
+                cum += keep
+                continue
             a, b, V, sp_t = speech_bounds(p)    # V=视频流长，sp_t=语音总时长
             # 口播覆盖得够多才按语音起止裁；否则整条保留。理由见 NARRATION_COVER。
             cover = sp_t / V if V else 0.0
@@ -216,12 +257,15 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
             else:
                 s = max(0.0, a - bin_)
                 e = min(V, b + bout)            # 尾部多余画面在这里被剪掉
+            if f in TAIL_TRIM:
+                e = min(e, TAIL_TRIM[f])        # 手动尾部裁剪（见 TAIL_TRIM）
+                s = min(s, e)
             keep = e - s
             ins_t = None
             if ins is not None and ins >= s:
                 ins_t = ins - s          # 换算到裁剪后的时间轴
             plan.append(dict(file=p, name=f[:-4], s=s, e=e, keep=keep,
-                             ins=ins_t, card=card, D=V))
+                             ins=ins_t, card=card, D=V, image=False))
             note = (f"口播 {cover*100:>5.1f}% → 不裁" if mute
                     else (f"{card} @{ins_t:.2f}s" if ins_t is not None else ""))
             print(f"{f[:-4]:<22}{V:>6.1f}s{s:>6.2f}s{keep:>6.2f}s  {note}", flush=True)
@@ -232,6 +276,8 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
     for sname, _clips, kind in SEGMENTS:
         if kind:
             print(f"  {sname:<14} 结束 {cut[sname]:7.2f}s ← 转场({kind})", flush=True)
+    if only == "plan":
+        return None
 
     # ---------- pass1 ----------
     # 做法：逐段渲染成独立文件（用 -t 锁定精确时长），再用 concat 分离器无损拼接。
@@ -244,10 +290,40 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
         segs = []
         for i, c in enumerate(plan):
             out = os.path.join(seq_dir, f"{i:02d}_{c['name']}.mp4")
+            # 缓存：已渲染且时长吻合的段跳过（21 段 + 重滤镜链一次跑不完，
+            # 超时后重跑 pass1 靠这里续上，避免每段重渲）。
+            if os.path.exists(out) and abs(dur(out) - c["keep"]) < 0.4:
+                segs.append(out)
+                continue
+            if c.get("image"):
+                # 图片段：按比例缩放居中（不裁不拉伸），底色 IMG_BG，补等长静音
+                vfI = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                       f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{IMG_BG:06X},"
+                       f"setsar=1,fps={FPS},format=yuv420p[vo]")
+                run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                     "-loop", "1", "-framerate", str(FPS), "-i", c["file"],
+                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                     "-filter_complex", vfI, "-map", "[vo]", "-map", "1:a",
+                     "-t", f"{c['keep']:.3f}",
+                     "-c:v", "libx264", "-preset", preset1, "-crf", str(crf1),
+                     "-pix_fmt", "yuv420p", "-r", str(FPS),
+                     "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out])
+                segs.append(out)
+                continue
             vf = (f"[0:v]trim=start={c['s']:.3f}:end={c['e']:.3f},setpts=PTS-STARTPTS,"
                   f"scale={W}:{H}:flags=lanczos,setsar=1,fps={FPS}[vr]")
+            # 音频处理链（用户 2026-11-04 定）：
+            #   响度归一化到 -14 LUFS（-16 基础上再大一点）、真峰值限 -1.5 dBTP；
+            #   去喷麦 = 高通 80Hz 砍低频「噗」+ 压缩器压瞬态；
+            #   降噪 = afftdn；美化 = 3.2kHz 提 2.5dB + 压缩。
+            #   loudnorm 会把采样率顶到 192kHz，末尾 aformat 再降回 48k。
             af = (f"[0:a]atrim=start={c['s']:.3f}:end={c['e']:.3f},asetpts=PTS-STARTPTS,"
-                  f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[ao]")
+                  f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                  f"highpass=f=80,afftdn=nf=-30,"
+                  f"equalizer=f=3200:t=q:w=1.5:g=2.5,"
+                  f"acompressor=threshold=-18dB:ratio=3:attack=15:release=150:makeup=1,"
+                  f"loudnorm=I=-14:TP=-1.5:LRA=11,"
+                  f"aformat=sample_rates=48000[ao]")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-i", c["file"]]
             if c["ins"] is not None and c["card"]:
@@ -274,8 +350,9 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
         if full:
             # 片头/片尾本身没有音轨。直接 concat 会让音频整体错位
             # （视频多了 7s + 9s，音频没有对应段），所以先补上等长静音轨。
-            items = [ensure_audio(INTRO, os.path.join(tmp, "intro.mp4"))] + items \
-                + [ensure_audio(OUTRO, os.path.join(tmp, "outro.mp4"))]
+            sz = (W, H) if (W, H) != (1920, 1080) else None   # draft 时把片头片尾也缩到同尺寸
+            items = [ensure_audio(INTRO, os.path.join(tmp, "intro.mp4"), sz)] + items \
+                + [ensure_audio(OUTRO, os.path.join(tmp, "outro.mp4"), sz)]
         lst = os.path.join(tmp, "concat.txt")
         with open(lst, "w", encoding="utf-8") as f:
             for sP in items:
@@ -369,9 +446,13 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
                    f":y={y}{bar_enable}[bar1]")
         fc2.append(f"[bar1][chs]overlay=0:{y}{bar_enable}[bar2]")
         prev = "bar2"
+    tr_sc = "null" if (W, H) == (1920, 1080) else f"scale={W}:{H},setsar=1"
     for (label, kind, t_cut, t_start, iidx) in tr_meta:
         nxt = f"w{iidx-1}"
-        fc2.append(f"[{prev}][{iidx}:v]overlay=eof_action=pass:format=auto[{nxt}]")
+        # 转场序列是 1920×1080 的 PNG；draft 下必须缩到 base 尺寸，否则 overlay
+        # 只取左上角一块、词标会跑到偏下（2026-10-11 踩过）。
+        fc2.append(f"[{iidx}:v]{tr_sc}[tr{iidx}]")
+        fc2.append(f"[{prev}][tr{iidx}]overlay=eof_action=pass:format=auto[{nxt}]")
         prev = nxt
     cmd2 = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + inputs + [
         "-filter_complex", ";".join(fc2), "-map", f"[{prev}]", "-map", "0:a",
@@ -386,7 +467,7 @@ def build(draft=False, only=None, full=False, ticker_on=False, wm=None):
     return final
 
 
-def bar_only(full=False, draft=False, span=None):
+def bar_only(full=False, draft=False, span=None, speed=None):
     """
     只渲底栏，输出**带 alpha 通道的 MOV**，方便在剪辑软件里直接叠上去。
 
@@ -416,7 +497,7 @@ def bar_only(full=False, draft=False, span=None):
         out_dur = total
         en = f":enable='between(t,{intro_dur:.3f},{intro_dur + layout:.3f})'"
 
-    bar_p, strip_p, chip_p, tk = ticker_layers(layout)
+    bar_p, strip_p, chip_p, tk = ticker_layers(layout, speed=speed)
     k = W2 / 1920.0
     bh = int(round(tk["bar_h"] * k))
     y_top = H2 - bh                       # 这一条在整幅画面里贴的位置
@@ -436,7 +517,7 @@ def bar_only(full=False, draft=False, span=None):
         speed = (W2 - chip_w + one_w) / span
         x_expr = f"{W2}-t*{speed:.4f}"
     else:
-        x_expr = (f"{W}-mod((t-{intro_dur:.3f})*{speed:.4f},{period:.2f})")
+        x_expr = (f"{W2}-mod((t-{intro_dur:.3f})*{speed:.4f},{period:.2f})")
     sc = f"scale=iw*{k}:ih*{k}" if k != 1.0 else "null"
 
     fc = [f"[1:v]{sc}[bars]", f"[2:v]{sc}[strs]", f"[3:v]{sc}[chs]",
@@ -456,7 +537,7 @@ def bar_only(full=False, draft=False, span=None):
     print(f"  {W2}×{bh} · {out_dur:.1f}s · 带 alpha · {mb:.1f} MB")
     print(f"  速度 {speed:.1f}px/s（"
           + (f"一次性：{layout:.1f}s 内从右滚进、再滚出" if span
-             else f"底栏 {layout:.1f}s 内走完整条带子一遍") + "）")
+             else f"循环：底栏在 {layout:.1f}s 内约滚 {layout / (period / speed):.2f} 圈") + "）")
     if span:
         print(f"  整段可见，拖到时间线最下沿（{W2}×{H2} 下即 y={y_top}）即可")
     else:
@@ -468,11 +549,16 @@ def bar_only(full=False, draft=False, span=None):
 if __name__ == "__main__":
     argv = sys.argv[1:]
     only = argv[argv.index("--only") + 1] if "--only" in argv else None
-    if "--bar-only" in argv:
+    if "--plan" in argv:
+        # 只列计划（时长/裁剪/转场），不渲染 —— 开渲前核对用
+        build(draft="--draft" in argv, only="plan", full="--full" in argv)
+    elif "--bar-only" in argv:
         # 只渲底栏，不重跑 pass1/pass2（否则等于白编一遍正片）
         # --bar-span 秒数：只出底栏那一段（从进到出），速度按这段时间重算
+        # --bar-speed px/s：显式指定滚动速度，覆盖默认/fit_speed（用户口径）
         sp = float(argv[argv.index("--bar-span") + 1]) if "--bar-span" in argv else None
-        bar_only(full="--full" in argv, draft="--draft" in argv, span=sp)
+        spd = float(argv[argv.index("--bar-speed") + 1]) if "--bar-speed" in argv else None
+        bar_only(full="--full" in argv, draft="--draft" in argv, span=sp, speed=spd)
     else:
         build(draft="--draft" in argv, only=only, full="--full" in argv,
               ticker_on="--ticker" in argv, wm=True if "--wm" in argv else None)

@@ -8,6 +8,7 @@
 | `palette.py` | 配色唯一来源 |
 | `ticker.py` | 底栏三层透明图生成 |
 | `ticker_gif.py` | 底栏预览动图 |
+| `subtitle.py` | 口播转字幕（本地 whisper → SRT） |
 
 > 环境：新会话的 Linux 沙箱可能**没装 `cairosvg`**（`ticker.py` 依赖它）。
 > 报 `ModuleNotFoundError: No module named 'cairosvg'` 时先装：

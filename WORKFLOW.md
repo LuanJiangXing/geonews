@@ -50,13 +50,20 @@ templates/_project/     空项目模板
 ## 每期固定动作
 
 0. **建本期 `build.py`** —— 从**上一期的 `build.py`** 复制，再改 `EPISODE` 与 `SEGMENTS`。
-   **不要直接复制 `templates/_project/build.py`**：模板可能落后于最新一期
-   （2026-10-15 发现模板缺第 3 期的图片段、draft 缩放、`--bar-speed`、`--plan`）。
+   模板 2026-11-05 已按第 5 期回灌（含音频链、seg 缓存、draft 缩放、`--bar-speed`、`--plan`），
+   但**上一期若有更新的修补，仍以上一期为准**。
 1. **换配色** —— 改 `tools/palette.py` 的 `DARK` / `LIGHT`，再重生成两份转场序列
 2. **片头** —— `intro/build.py --render A --title <期名> --range <起-止>`
 3. **片尾** —— `outro/build.py --links <期号>/05-片尾链接.md --out <期号>/out/片尾.mp4`
 4. **成片** —— `build.py --full --only pass1` → `--only pass2`
 5. **底栏叠加层** —— `build.py --full --bar-only --bar-span <秒>`
+6. **字幕** —— 1080p 成片出来、用户没意见之后，顺带出一份：
+   ```bash
+   python3 tools/subtitle.py prepare <期号>              # 抽 16k 音轨，给出分片建议
+   python3 tools/subtitle.py run <期号> --start 0 --end 112   # 按建议分 3 片跑
+   python3 tools/subtitle.py build <期号>                # 术语校正 + 出 SRT
+   ```
+   产物 `out/GeoNews-<期号>-字幕.srt`，剪映「文本 → 智能字幕 → 导入字幕」直接可用。
 
 ---
 
@@ -91,6 +98,17 @@ templates/_project/     空项目模板
   **尾部静音一律收到最后有声处**（`silencedetect=-35dB:d=0.5` 的末段起点）；
   脚本按覆盖率不裁的片段，用 `build.py` 里的 `TAIL_TRIM` 显式补刀。
 - **规格**：16:9，推荐 3–5 分钟，2–3 分钟可接受。
+- **音频固定走 `build.py` 里的处理链**：高通去喷麦 → `afftdn` 降噪 → 3.2kHz 提清晰 → 压缩 →
+  `loudnorm I=-14`（用户 2026-11-04 定的档位）→ `aformat=48000`。
+  ⚠️ 链尾那个 `aformat` 不能省，loudnorm 会把采样率顶到 192kHz。
+  ⚠️ **改音频链后必须 `rm -rf _build/seg`**，否则缓存按时长命中、旧音频不重渲。
+- **要在某条素材的开头压一张图（口播不断）**：不要用 build.py 的图片段（那是静音静帧，会断口播）。
+  用 ffmpeg 预处理出一条新片段——图 scale 到 1920 宽 + 上下 pad 配色底，`trim=duration=N`
+  盖住原片前 N 秒，音频 `-c:a copy`，存进 `assets/video/`，再在 `SEGMENTS` 里替换原文件。
+  例：第 5 期亚齐开头 2.5s 铺印尼地图＝`aceh-带图.mp4`。
+- **字幕**：成片出来后**自动顺带出一份**，不用等用户开口。
+  转写是本地 whisper，音频不出本机；**只交文件，不列「哪几条可能识别错」**——
+  用户自己在剪映里逐条改。听不清的词不要猜，原样留着。
 
 ---
 
@@ -132,6 +150,7 @@ templates/_project/     空项目模板
 | 拼装、裁剪、转场、渲染坑 | `templates/README.md` |
 | 素材体检 | `tools/README.md` |
 | 底栏 | `tools/ticker.py` 顶部注释、`fonts/README.md` |
+| 字幕 | `tools/subtitle.py` 顶部注释 |
 | 配色 | `tools/palette.py` |
 | 转场 | `transition/README.md` |
 | 品牌标识 | `logo/README.md` |
