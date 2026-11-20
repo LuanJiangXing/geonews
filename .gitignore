@@ -22,6 +22,8 @@ transition/*/_a/
 transition/*/news_a.png
 transition/*/news_b.png
 transition/*/转场叠加_预览.png
+# 转场叠加序列：换配色时全量重渲（约 10MB），跑 transition/*/build.py 30 秒可重生成
+transition/*/叠加序列/
 
 # 投递区：用户临时丢文件的地方
 */投递区/

@@ -36,7 +36,7 @@ os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-MODEL = "medium"
+MODEL = os.environ.get("ASR_MODEL", "medium")   # 可指向本地模型目录（ModelScope 下的 faster-whisper-medium）
 CHUNK = 112                     # 建议单次切片秒数
 MAX_CHARS = 22                  # 中文单条上限（约两行）
 MAX_CHARS_LATIN = 34            # 含英文的词组放宽，别切断单词
@@ -49,6 +49,24 @@ PROMPT = ("以下是 GeoGuessr 社区新闻的中文口播。涉及街景、小�
 
 # 同音误识的批量校正（**只放有把握的**；语气词、玩笑词一律不猜）
 GLOSSARY = [
+    # 1120 期专用（地名/术语，只放有把握的）
+    ("说的巫镇", "说的钨镇"),
+    ("不是浙江的那个巫镇", "不是浙江的那个乌镇"),
+    ("通往巫镇", "通往钨镇"),
+    ("金属元素巫", "金属元素钨"),
+    ("就是乌镇", "就是钨镇"),
+    ("金属元素乌", "金属元素钨"),
+    ("Dampster", "Dempster"),
+    ("Torsten", "Tungsten"), ("Tolston", "Tungsten"),
+    ("预控地区", "育空地区"), ("预空", "育空"),
+    ("偶有侧边栏", "好友侧边栏"), ("側边栏", "侧边栏"),
+    ("台园", "苔原"),
+    ("黑色小巷", "黑色小相机"),
+    ("飞机动车", "非机动车"),
+    ("每一个线", "每一个县"),
+    ("Carameta", "carmeta"), ("Karma", "carmeta"),
+    ("驼飞轮", "陀飞轮"), ("本旧", "本就"), ("Geoguess进行", "GeoGuessr 进行"),
+
     ("乌拉规", "乌拉圭"), ("乌拉轨", "乌拉圭"), ("蒙德维的奥", "蒙得维的亚"),
     ("捷径", "街景"), ("截景", "街景"), ("接近图片", "街景图片"),
     ("三叉级", "三叉戟"), ("小相机tracker", "小相机 trekker"), ("NNPs", "NMPZ"),
@@ -147,7 +165,9 @@ def _split(t):
             p = p[k:].strip("，、； ")
         if p:
             out.append(p)
-    return out
+    # 句尾标点一律不显示（用户 2026-11-20 定）：切分仍按标点，出条目时剥掉
+    clean = [c.strip("，。；！？、： ") for c in out]
+    return [c for c in clean if c]
 
 
 def cmd_build(ep):
