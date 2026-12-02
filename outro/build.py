@@ -60,15 +60,15 @@ WORDMARK = Image.open(os.path.join(ASSETS, "wordmark-c2.png")).convert("RGBA")
 
 # 版面
 MARGIN_X = 150
-MARGIN_TOP = 60
+MARGIN_TOP = 48
 MARGIN_BOT = 70
-WM_GAP = 36              # 列表末尾与底部词标之间至少要留的空隙
+WM_GAP = 26              # 列表末尾与底部词标之间至少要留的空隙
 SIZE_LABEL = 46
 SIZE_URL = 34
 SIZE_NUM = 40
 SIZE_TITLE = 44
-GAP_LABEL_URL = 8
-GAP_ENTRY = 26
+GAP_LABEL_URL = 6
+GAP_ENTRY = 16
 WM_CAP = 78
 TITLE_GAP = 46
 
@@ -112,46 +112,100 @@ def parse_links(path):
 
 # ---------------------------------------------------------------- 排版
 
-def fit_url_size(all_urls, avail_w, hi=44, lo=20):
-    """选一个尽量大、但最长链接仍放得下的字号。"""
-    d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    longest = max(all_urls, key=len)
+_MEAS = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+
+
+def wrap_url(url, font, avail_w, max_lines=2):
+    """
+    把一条放不下的链接折成多行。优先在 "/" 处断（保持语义完整），
+    实在不行才按字符硬折。返回行列表。
+    """
+    if _MEAS.textlength(url, font=font) <= avail_w:
+        return [url]
+
+    head = "https://" if url.startswith("https://") else (
+        "http://" if url.startswith("http://") else "")
+    cuts = [i + 1 for i, ch in enumerate(url) if ch == "/" and i + 1 > len(head)]
+    best = None
+    for c in reversed(cuts):        # 从靠后的 "/" 试起：第一行尽量长，断点更像语义边界
+        a, b = url[:c], url[c:]
+        if a and b and _MEAS.textlength(a, font=font) <= avail_w \
+                and _MEAS.textlength(b, font=font) <= avail_w:
+            best = [a, b]
+            break
+    if best:
+        return best
+
+    lines, cur = [], ""
+    for ch in url:
+        if cur and _MEAS.textlength(cur + ch, font=font) > avail_w:
+            lines.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def fit_url_size(all_urls, avail_w, hi=44, lo=20, max_lines=2):
+    """选一个尽量大、且每条链接最多折 max_lines 行就放得下的字号。"""
     for s in range(hi, lo - 1, -1):
-        if d.textlength(longest, font=ImageFont.truetype(F_URL, s)) <= avail_w:
+        f = ImageFont.truetype(F_URL, s)
+        if all(len(wrap_url(u, f, avail_w)) <= max_lines for u in all_urls):
             return s
     return lo
 
 
+def _measure(entries, size, avail_w):
+    f_url = ImageFont.truetype(F_URL, size)
+    url_lines = [[wrap_url(x, f_url, avail_w) for x in e["urls"]] for e in entries]
+    lh_lab = int(SIZE_LABEL * 1.25)
+    lh_url = int(size * 1.35)
+    entry_hs = [lh_lab + GAP_LABEL_URL
+                + sum(len(g) for g in url_lines[i]) * lh_url
+                for i, e in enumerate(entries)]
+    block_h = sum(entry_hs) + (len(entries) - 1) * GAP_ENTRY
+    return dict(f_url=f_url, url_lines=url_lines, lh_lab=lh_lab, lh_url=lh_url,
+                entry_hs=entry_hs, block_h=block_h)
+
+
 def layout(entries, title):
     avail_w = W - 2 * MARGIN_X
-    all_urls = [u for e in entries for u in e["urls"]]
-    u = fit_url_size(all_urls, avail_w)
-
-    f_lab = ImageFont.truetype(F_LABEL, SIZE_LABEL)
-    f_url = ImageFont.truetype(F_URL, u)
-    f_num = ImageFont.truetype(F_NUM, SIZE_NUM)
-    f_tit = ImageFont.truetype(F_LABEL, SIZE_TITLE)
-
-    lh_lab = int(SIZE_LABEL * 1.25)
-    lh_url = int(u * 1.35)
-    entry_hs = [lh_lab + GAP_LABEL_URL + len(e["urls"]) * lh_url for e in entries]
-    block_h = sum(entry_hs) + (len(entries) - 1) * GAP_ENTRY
-
     tit_h = int(SIZE_TITLE * 1.3) if title else 0
     head_h = tit_h + TITLE_GAP if title else 0
-    content_h = head_h + block_h
+    wm_top = H - MARGIN_BOT - WM_CAP
+    band = (wm_top - WM_GAP) - MARGIN_TOP
+
+    # 字号取「宽度、高度都放得下的最大值」：长链接最多折 2 行。
+    # 折行是为了不让一条超长 URL 把整版字号拖小（2026-12-02 用户要求）。
+    chosen = None
+    for s in range(44, 19, -1):
+        m = _measure(entries, s, avail_w)
+        if head_h + m["block_h"] <= band:
+            chosen = (s, m)
+            break
+    if chosen is None:                  # 装不下就退回宽度能放下的字号，交给滚动模式
+        s = fit_url_size([u for e in entries for u in e["urls"]], avail_w)
+        chosen = (s, _measure(entries, s, avail_w))
+
+    u, m = chosen
+    content_h = head_h + m["block_h"]
 
     # 竖直排布：内容排布在「上边距」到「底部词标之上」这块带里，并在带内居中。
     # 早先的公式把上下边距重复计入 need，导致明明放得下却判定要滚动。
-    wm_top = H - MARGIN_BOT - WM_CAP
-    band = (wm_top - WM_GAP) - MARGIN_TOP
     fits = content_h <= band
     y0 = MARGIN_TOP + max(0, (band - content_h) / 2.0)
     need = MARGIN_TOP + content_h + WM_GAP + WM_CAP + MARGIN_BOT
 
-    return dict(url_size=u, f_lab=f_lab, f_url=f_url, f_num=f_num, f_tit=f_tit,
-                lh_lab=lh_lab, lh_url=lh_url, entry_hs=entry_hs,
-                block_h=block_h, tit_h=tit_h, head_h=head_h,
+    f_lab = ImageFont.truetype(F_LABEL, SIZE_LABEL)
+    f_num = ImageFont.truetype(F_NUM, SIZE_NUM)
+    f_tit = ImageFont.truetype(F_LABEL, SIZE_TITLE)
+
+    return dict(url_size=u, f_lab=f_lab, f_url=m["f_url"], f_num=f_num, f_tit=f_tit,
+                lh_lab=m["lh_lab"], lh_url=m["lh_url"], entry_hs=m["entry_hs"],
+                url_lines=m["url_lines"],
+                block_h=m["block_h"], tit_h=tit_h, head_h=head_h,
                 content_h=content_h, y0=y0, band=band, wm_top=wm_top,
                 needs_scroll=not fits, need=need)
 
@@ -206,10 +260,13 @@ def draw_entry(layer, i, e, x, y, L, t, line0, stagger):
             d.text((x + nw + 22, y - 2), e["label"], font=L["f_lab"],
                    fill=A(PAPER, a_lab), anchor="lt")
     uy0 = y + L["lh_lab"] + GAP_LABEL_URL
-    for k, (url, au) in enumerate(zip(e["urls"], a_urls)):
-        if au > 0.004:
-            d.text((x + nw + 22, uy0 + k * L["lh_url"]), url,
-                   font=L["f_url"], fill=A(MUTE, au), anchor="lt")
+    uy = uy0
+    for k, au in enumerate(a_urls):
+        for ln in L["url_lines"][i - 1][k]:
+            if au > 0.004:
+                d.text((x + nw + 22, uy), ln,
+                       font=L["f_url"], fill=A(MUTE, au), anchor="lt")
+            uy += L["lh_url"]
     layer.alpha_composite(tmp)
 
 
@@ -282,8 +339,8 @@ def render_credits(entries, title, out, scroll_speed=110.0, target=TARGET_DUR):
     _d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     nw_max = max(_d.textlength(f"{i:02d}", font=L["f_num"])
                  for i in range(1, len(entries) + 1))
-    line_w = max(nw_max + 22 + _d.textlength(u, font=L["f_url"])
-                 for e in entries for u in e["urls"])
+    line_w = max(nw_max + 22 + _d.textlength(ln, font=L["f_url"])
+                 for grp in L["url_lines"] for g in grp for ln in g)
     x = (W - line_w) / 2
 
     for f in range(N):

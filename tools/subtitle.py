@@ -21,6 +21,8 @@
 - medium 约 0.5× 实时：334s 音频 ≈ 180s，**超过单次调用上限**，所以要按 110–120s 切片。
   每片单独起进程，时间戳靠 --start 偏移回全片时间轴。
 - 时间轴取自**成片音轨**，天然和成片对齐；片头片尾无口播，字幕自然从正片开始。
+- **不把英文词组拆到两条**：whisper 常按停顿把 "dempster | highway" 切成两段，
+  这里会在「上段以英文词结尾 + 下段以英文词开头」时自动接回去；4 字以下的小尾巴也并回上一条。
 - 转写错字里专有名词占大头，用下面的 GLOSSARY 批量替换；**听不懂的不要猜**，原样留着。
 """
 
@@ -68,7 +70,8 @@ GLOSSARY = [
     ("驼飞轮", "陀飞轮"), ("本旧", "本就"), ("Geoguess进行", "GeoGuessr 进行"),
 
     ("乌拉规", "乌拉圭"), ("乌拉轨", "乌拉圭"), ("蒙德维的奥", "蒙得维的亚"),
-    ("捷径", "街景"), ("截景", "街景"), ("接近图片", "街景图片"),
+    ("捷径", "街景"), ("截景", "街景"), ("接景", "街景"), ("接近图片", "街景图片"),
+    ("Tracker", "trekker"), ("tracker", "trekker"),
     ("三叉级", "三叉戟"), ("小相机tracker", "小相机 trekker"), ("NNPs", "NMPZ"),
     ("副盘", "复盘"), ("铺着小象棋", "拖着小相机"), ("铺着一个设备", "拖着一个设备"),
     ("亚奇", "亚齐"), ("亚其", "亚齐"), ("玉空", "育空"), ("阿尔博塔", "阿尔伯塔"),
@@ -170,6 +173,57 @@ def _split(t):
     return [c for c in clean if c]
 
 
+def _merge_sentences(segs, max_chars=45):
+    """
+    把 whisper 里**被停顿切开、但其实是同一个英文词组**的片段接回去：
+    上一段以英文单词结尾（dempster），下一段又以英文单词开头（highway），就合并。
+    只按这个信号合并——中文那边 whisper 经常整段不带句号，不能拿"没有句号"当依据，
+    否则会把好几句话粘成一大条。
+    """
+    out = []
+    for s in segs:
+        t = s["text"].strip()
+        if not t:
+            continue
+        if out:
+            p = out[-1]["text"].rstrip()
+            latin_cut = (p and len(p) < max_chars and LAT_END.search(p)
+                         and LAT_START.match(t))          # dempster | highway
+            orphan = len(t) <= 4 and p and len(p) < 40     # 被切成孤零零的「皮卡」「的JSON」
+            if latin_cut or orphan:
+                out[-1]["text"] = p + (" " if p[-1].isascii() and t[0].isascii() else "") + t
+                out[-1]["end"] = s["end"]
+                continue
+        out.append(dict(start=s["start"], end=s["end"], text=t))
+    return out
+
+
+LAT_END = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*$")
+LAT_START = re.compile(r"^[A-Za-z]")
+
+
+def _join_split_latin(rows):
+    """兜底：两条字幕的接缝正好落在两个英文词中间时，把它们并成一条。"""
+    out = []
+    for a, b, t in rows:
+        if out and LAT_END.search(out[-1][2]) and LAT_START.match(t):
+            out[-1] = [out[-1][0], b, out[-1][2] + " " + t]
+        else:
+            out.append([a, b, t])
+    return out
+
+
+def _join_orphans(rows, max_len=30):
+    """4 字以下的小尾巴（「皮卡」「景了」「的JSON」）并回上一条，别让它自己闪一下。"""
+    out = []
+    for a, b, t in rows:
+        if out and len(t) <= 4 and len(out[-1][2]) + len(t) <= max_len:
+            out[-1] = [out[-1][0], b, out[-1][2] + t]
+        else:
+            out.append([a, b, t])
+    return out
+
+
 def cmd_build(ep):
     src = json_path(ep)
     if not os.path.exists(src):
@@ -179,6 +233,7 @@ def cmd_build(ep):
         for a, b in GLOSSARY:
             s["text"] = s["text"].replace(a, b)
     segs = [s for s in segs if s["text"].strip()]
+    segs = _merge_sentences(segs)
 
     rows, src_chars = [], 0
     for s in segs:
@@ -202,6 +257,8 @@ def cmd_build(ep):
         if b - a < 0.6:
             b = a + 0.6
         final.append([a, b, t])
+    final = _join_split_latin(final)
+    final = _join_orphans(final)
     out_chars = sum(len(re.sub(r"[\s，。；！？、]", "", t)) for _, _, t in final)
     assert out_chars == src_chars, f"切分丢字：{src_chars} vs {out_chars}"
 
