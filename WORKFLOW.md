@@ -83,6 +83,10 @@ templates/_project/     空项目模板
    python3 tools/subtitle.py build <期号>                # 术语校正 + 出 SRT
    ```
    产物 `out/GeoNews-<期号>-字幕.srt`，剪映「文本 → 智能字幕 → 导入字幕」直接可用。
+   ⚠ 模型常驻 `geonews/.asr/models/faster-whisper-medium`（1.5G，已 gitignore，跨会话复用），
+   跑之前 `export ASR_MODEL=$PWD/.asr/models/faster-whisper-medium`。沙箱 `~/.cache` 每次会话清空，
+   别指望缓存；`faster-whisper` 包每次会话要重装（`pip install --break-system-packages faster-whisper`，约 1.5 分钟）。
+   模型丢了从 ModelScope `pengzhendong/faster-whisper-medium` 下（`curl -C -` 续传；HF 镜像只有 40KB/s）。
 
 ---
 
@@ -131,6 +135,10 @@ templates/_project/     空项目模板
   用 ffmpeg 预处理出一条新片段——图 scale 到 1920 宽 + 上下 pad 配色底，`trim=duration=N`
   盖住原片前 N 秒，音频 `-c:a copy`，存进 `assets/video/`，再在 `SEGMENTS` 里替换原文件。
   例：第 5 期亚齐开头 2.5s 铺印尼地图＝`aceh-带图.mp4`。
+- **要把一张图全程压在画面一侧的黑区**（素材是竖屏居中、左右黑边）：同样先预处理成新片段——
+  `[图]scale=<黑区宽-80>:-2[img];[0:v][img]overlay=x=40:y=(1080-图高)/2`，`-c:a copy`，存 `xxx-带图.mp4` 再进 `SEGMENTS`。
+  黑区宽度逐列量（每列平均亮度 <20 的连续段）：第 8 期老挝 0–507、智利 0–552，两条不一样，别套同一组坐标。
+  例：`punte-arenas-带图.mp4`、`laos-带图.mp4`。
 - **字幕**：成片出来后**自动顺带出一份**，不用等用户开口。
   **出完必须自己通读一遍再交**（2026-12-02 用户要求）：同音字、专名拼错就地改
   （如 geohazer→geoguessr、接警车→街景车）。**不靠往替换表堆词**——每期错法不同，
@@ -140,6 +148,11 @@ templates/_project/     空项目模板
   把 4 字以下的碎条并回上一条；出完自查「英文接缝」应为 0。
   转写是本地 whisper，音频不出本机；**只交文件，不列「哪几条可能识别错」**——
   用户自己在剪映里逐条改。听不清的词不要猜，原样留着。
+- **字幕分片边界必须落在静音里**（2026-12-11 第 8 期事故）：按固定秒数切，102s
+  正好切在摩纳哥台词中间，whisper 在片段开头产生重复幻觉，把加拿大开场提前 12s
+  塞进摩纳哥尾段、真实台词被吞。`subtitle.py run` 现在会把边界吸附到附近静音（±15s），
+  并按**时间区间重叠**去重。通读时还要**对照 `build.py` 的段切点**逐段核一遍：
+  「这一段开头这句，是不是这一段的」。`build` 会把 60s 内重复的句子报「疑似重复/幻觉」。
 
 ---
 

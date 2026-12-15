@@ -106,20 +106,50 @@ def json_path(ep):
     return os.path.join(ep_dir(ep), "_build", "asr.json")
 
 
+def _dur(path):
+    o = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                        "-of", "default=nw=1:nk=1", path],
+                       stdout=subprocess.PIPE, text=True).stdout.strip()
+    return float(o or 0)
+
+
+def _silences(path):
+    """返回静音区间 [(start, end), ...]。分片边界只允许落在这里面。"""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af",
+                        "silencedetect=n=-35dB:d=0.25", "-f", "null", "-"],
+                       capture_output=True, text=True).stderr
+    ss = [float(x) for x in re.findall(r"silence_start:\s*(-?[\d.]+)", r)]
+    se = [float(x) for x in re.findall(r"silence_end:\s*(-?[\d.]+)", r)]
+    dur = _dur(path)
+    out = []
+    for i, s in enumerate(ss):
+        e = se[i] if i < len(se) else dur
+        out.append((max(0.0, s), min(dur, e)))
+    return out
+
+
+def _snap(t, sils, lo, hi, max_shift=15.0):
+    """把时间点挪到最近一段静音的中点；附近没有像样的静音就原样返回。"""
+    cands = [(abs((a + b) / 2 - t), (a + b) / 2) for a, b in sils if b - a >= 0.15]
+    if not cands:
+        return t
+    d, p = min(cands)
+    return max(lo, min(hi, p)) if d <= max_shift else t
+
+
 def cmd_prepare(ep):
     src, dst = find_video(ep), wav_path(ep)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src,
                     "-map", "0:a", "-ac", "1", "-ar", "16000",
                     "-c:a", "pcm_s16le", dst], check=True)
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                          "-of", "default=nw=1:nk=1", dst],
-                         capture_output=True, text=True).stdout.strip()
-    dur = float(out or 0)
+    dur = _dur(dst)
     n = max(1, round(dur / CHUNK))
+    sils = _silences(dst)
+    cuts = [0.0] + [_snap(i * dur / n, sils, 0.0, dur, max_shift=999) for i in range(1, n)] + [dur]
     print(f"音频 → {dst}（{dur:.1f}s）")
-    print(f"建议分 {n} 片：", "  ".join(
-        f"--start {int(i*dur/n)} --end {int((i+1)*dur/n)}" for i in range(n)))
+    print(f"建议分 {n} 片（边界已吸附到静音）：", "  ".join(
+        f"--start {cuts[i]:g} --end {cuts[i + 1]:g}" for i in range(n)))
 
 
 def cmd_run(ep, start, end):
@@ -127,21 +157,32 @@ def cmd_run(ep, start, end):
     src = wav_path(ep)
     if not os.path.exists(src):
         cmd_prepare(ep)
-    clip = os.path.join(ep_dir(ep), "_build", f"asr_{int(start)}_{int(end)}.wav")
+    dur = _dur(src)
+    sils = _silences(src)
+    s0, e0 = start, min(end, dur)
+    # 分片边界必须落在静音里：从句子中间切开时，whisper 会在段首产生重复/幻觉，
+    # 把后面一段的台词提前十几秒（2026-12-11 第 8 期踩过：102s 切在摩纳哥段中间，
+    # 加拿大开场被塞进摩纳哥尾部，真实台词反而丢了）。
+    s = 0.0 if s0 <= 0 else _snap(s0, sils, 0.0, dur)
+    e = dur if e0 >= dur else _snap(e0, sils, 0.0, dur)
+    if abs(s - s0) > 0.05 or abs(e - e0) > 0.05:
+        print(f"边界吸附到静音：{s0:g}→{s:g}s，{e0:g}→{e:g}s")
+    clip = os.path.join(ep_dir(ep), "_build", f"asr_{int(s)}_{int(e)}.wav")
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-ss", str(start), "-t", str(end - start), "-i", src,
+                    "-ss", f"{s:.3f}", "-t", f"{e - s:.3f}", "-i", src,
                     "-c:a", "pcm_s16le", clip], check=True)
     m = WhisperModel(MODEL, device="cpu", compute_type="int8")
     segs, _ = m.transcribe(clip, language="zh", beam_size=5, vad_filter=True,
                            condition_on_previous_text=False, initial_prompt=PROMPT)
-    new = [dict(start=round(s.start + start, 3), end=round(s.end + start, 3),
-                text=s.text.strip()) for s in segs]
+    new = [dict(start=round(x.start + s, 3), end=round(x.end + s, 3),
+                text=x.text.strip()) for x in segs]
     dst = json_path(ep)
     old = json.load(open(dst, encoding="utf-8")) if os.path.exists(dst) else []
-    merged = [r for r in old if not (start - 1 <= r["start"] <= end + 1)] + new
+    # 去重按「时间区间重叠」判断，不再只看 start——分片重叠时旧段可能从上一片跨进来
+    merged = [r for r in old if r["end"] <= s + 0.05 or r["start"] >= e - 0.05] + new
     merged.sort(key=lambda r: r["start"])
     json.dump(merged, open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"{start:g}–{end:g}s：本片 {len(new)} 段，累计 {len(merged)} 段")
+    print(f"{s:g}–{e:g}s：本片 {len(new)} 段，累计 {len(merged)} 段")
     for r in new[:3]:
         print(f"  {r['start']:7.2f} {r['text'][:36]}")
 
@@ -233,6 +274,17 @@ def cmd_build(ep):
         for a, b in GLOSSARY:
             s["text"] = s["text"].replace(a, b)
     segs = [s for s in segs if s["text"].strip()]
+    dups = []
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            if segs[j]["start"] - segs[i]["start"] > 60:
+                break
+            a, b = _norm(segs[i]["text"]), _norm(segs[j]["text"])
+            if len(a) > 6 and a == b:
+                dups.append((segs[i]["start"], segs[j]["start"]))
+    if dups:
+        print("⚠ 疑似重复/幻觉（同一句 60s 内出现两次，核对是否串段）：" +
+              "；".join(f"{a:.1f}s / {b:.1f}s" for a, b in dups[:5]))
     segs = _merge_sentences(segs)
 
     rows, src_chars = [], 0
@@ -263,10 +315,10 @@ def cmd_build(ep):
     assert out_chars == src_chars, f"切分丢字：{src_chars} vs {out_chars}"
 
     def ts(x):
-        h, m, s = int(x // 3600), int(x % 3600 // 60), int(x % 60)
-        ms = int(round((x - int(x)) * 1000))
-        if ms == 1000:
-            s, ms = s + 1, 0
+        total = int(round(x * 1000))
+        h, rem = divmod(total, 3600000)
+        m, rem = divmod(rem, 60000)
+        s, ms = divmod(rem, 1000)
         return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
     outdir = os.path.join(ep_dir(ep), "out")
